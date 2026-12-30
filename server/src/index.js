@@ -52,6 +52,10 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`STOCKWISE Backend API running on http://127.0.0.1:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`STOCKWISE Backend API running on http://127.0.0.1:${PORT}`);
+  });
+}
+
+export default app;
