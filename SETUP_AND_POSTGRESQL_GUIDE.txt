@@ -1,0 +1,185 @@
+================================================================================
+STOCKWISE - COMPLETE SETUP & POSTGRESQL (pgAdmin 4) CONNECTION GUIDE
+================================================================================
+
+This guide explains step by step how to connect the STOCKWISE React frontend
+to the Node.js + Express backend and save all users, products, stock levels,
+orders, payments, and inventory audit logs in PostgreSQL using pgAdmin 4.
+
+--------------------------------------------------------------------------------
+1. WHAT IS ALREADY CREATED IN YOUR PROJECT
+--------------------------------------------------------------------------------
+- Frontend (React + Vite):           e:\webproject\
+- Frontend .env file:                e:\webproject\.env
+- Backend (Node.js + Express):       e:\webproject\server\
+- Backend .env file (PUT PASSWORD):  e:\webproject\server\.env
+- PostgreSQL Table Schema SQL:       e:\webproject\server\database\schema.sql
+- PostgreSQL Initial Products/Stock: e:\webproject\server\database\seed.sql
+- Database Auto-Init Script:         e:\webproject\server\src\scripts\initDb.js
+
+--------------------------------------------------------------------------------
+2. STEP 1 - ADD YOUR POSTGRESQL PASSWORD IN .env
+--------------------------------------------------------------------------------
+1. Open this file in VS Code or Notepad:
+   e:\webproject\server\.env
+
+2. Find the line:
+   DB_PASSWORD=YOUR_POSTGRES_PASSWORD_HERE
+
+3. Replace YOUR_POSTGRES_PASSWORD_HERE with the exact PostgreSQL password you
+   use to log into pgAdmin 4.
+   Example:
+   DB_PASSWORD=mypassword123
+
+4. Also check DB_USER and DB_PORT in e:\webproject\server\.env:
+   DB_HOST=localhost
+   DB_PORT=5432
+   DB_NAME=stockwise
+   DB_USER=postgres
+   (Default PostgreSQL user is postgres and port is 5432.)
+
+5. Save e:\webproject\server\.env.
+
+--------------------------------------------------------------------------------
+3. STEP 2 - CREATE THE DATABASE IN pgAdmin 4
+--------------------------------------------------------------------------------
+1. Open pgAdmin 4.
+2. Expand "Servers" -> "PostgreSQL 16" (or your installed PostgreSQL version)
+   and enter your PostgreSQL password if prompted.
+3. Right-click on "Databases" -> select "Create" -> "Database...".
+4. In the "Database" name field, type:
+   stockwise
+5. Click "Save".
+
+--------------------------------------------------------------------------------
+4. STEP 3 - CREATE TABLES & SAVE INITIAL PRODUCTS/STOCK IN POSTGRESQL
+--------------------------------------------------------------------------------
+You can do this using EITHER Option A (pgAdmin Query Tool) OR Option B (Command).
+Option B is recommended because it also creates the default Admin account!
+
+--- OPTION A: Using pgAdmin 4 Query Tool ---
+1. In pgAdmin 4, click on the "stockwise" database.
+2. Click Tools -> Query Tool (or the Query Tool icon at the top).
+3. Open e:\webproject\server\database\schema.sql, copy all SQL, paste into
+   Query Tool, and click Execute (Play button / F5).
+4. Next, open e:\webproject\server\database\seed.sql, copy all SQL, paste into
+   Query Tool, and click Execute (F5).
+   (This saves all 5 categories, 12 products, and their initial stock counts
+   into PostgreSQL!)
+5. Note: If you use Option A, you can create an Admin user directly from the
+   website's /signup page by choosing Account Type = "Administrator".
+
+--- OPTION B: Using Terminal Command (Also Creates Default Admin Account) ---
+After installing backend packages in Step 4 below, run:
+   cd e:\webproject\server
+   npm run db:init
+
+This creates all tables, seeds all 12 products + stock into PostgreSQL, and
+creates a default Admin login:
+   Email:    admin@stockwise.com
+   Password: Admin@123
+
+--------------------------------------------------------------------------------
+5. STEP 4 - INSTALL DEPENDENCIES (FRONTEND & BACKEND)
+--------------------------------------------------------------------------------
+Open PowerShell or Command Prompt (cmd):
+
+1. Install Backend dependencies:
+   cd e:\webproject\server
+   npm install
+
+2. (Optional - if you didn't run Option A in pgAdmin) Initialize DB tables & seed:
+   npm run db:init
+
+3. Install Frontend dependencies:
+   cd e:\webproject
+   npm install
+
+--------------------------------------------------------------------------------
+6. STEP 5 - RUN THE BACKEND AND FRONTEND TOGETHER
+--------------------------------------------------------------------------------
+EASIEST WAY (ONE TERMINAL):
+   cd e:\webproject
+   npm run dev:all
+
+   This starts BOTH the Backend (port 5000) and Frontend (port 5173) together.
+   Open the URL shown in terminal (usually http://localhost:5173).
+
+OR RUN IN TWO SEPARATE TERMINALS:
+TERMINAL 1 (Backend API + PostgreSQL):
+   cd e:\webproject\server
+   npm run dev
+
+   You should see:
+   "STOCKWISE Backend API running on http://127.0.0.1:5000"
+
+   To test database connection in your browser, open:
+   http://localhost:5000/api/health
+   It should show: {"status":"ok","database":"postgresql-connected"}
+
+TERMINAL 2 (React Frontend):
+   cd e:\webproject
+   npm run dev
+
+   Open the URL shown in terminal (usually http://localhost:5173).
+
+--------------------------------------------------------------------------------
+7. STEP 6 - HOW TO PERFORM & TEST EVERYTHING
+--------------------------------------------------------------------------------
+1. SIGN UP (CREATE ACCOUNT):
+   - Click "Sign Up" in the top navbar (or go to http://localhost:5173/signup).
+   - Enter Name (e.g., Abubakar), Email (e.g., abubakar@gmail.com), Password,
+     Phone, and Delivery Address ("Sector I-8, Islamabad").
+   - Leave Account Type as "Customer" and click "Create Account".
+   - Check pgAdmin: Run `SELECT * FROM users;` -> your new user is saved!
+
+2. LOGIN & LOGOUT:
+   - Go to Account -> "Sign Out", then click "Sign In" (/login) and log in
+     using the email and password you created.
+
+3. REAL-TIME ORDER & STOCK SAVING IN POSTGRESQL:
+   - On the Home carousel or Shop page, click "Buy Now" on a product
+     (or "Add to Cart" -> Checkout).
+   - Click "Place Order".
+   - The backend runs a PostgreSQL transaction (`BEGIN`, `SELECT ... FOR UPDATE`,
+     stock deduction, order insert, payment insert, inventory_audit_log insert,
+     `COMMIT`).
+   - Check pgAdmin Query Tool:
+     SELECT id, name, stock, version FROM products ORDER BY id;
+     SELECT * FROM orders ORDER BY created_at DESC;
+     SELECT * FROM order_items;
+     SELECT * FROM payments;
+     SELECT * FROM inventory_audit_log ORDER BY created_at DESC;
+
+4. ADMIN PANEL (PRODUCTS, STOCK, ORDERS, CUSTOMERS, CONCURRENCY):
+   - Sign up an Administrator account (Account Type = Administrator on /signup)
+     OR log in with admin@stockwise.com / Admin@123 (if created via npm run db:init).
+   - Click the "Admin" button in the top navbar to open /admin.
+   - Admin -> Customers shows every signed-up customer and their real-time
+     order count & total spend from PostgreSQL.
+   - Admin -> Products / Inventory updates stock directly in PostgreSQL and
+     records every change in Admin -> Inventory Audit.
+   - Admin -> Concurrency Control (/admin/concurrency) executes TWO real parallel
+     PostgreSQL transactions against the selected product to demonstrate:
+       * Pessimistic Row-Level Locking (SELECT ... FOR UPDATE)
+       * Optimistic Concurrency Control (version column)
+       * Read Committed
+       * Serializable Isolation
+
+--------------------------------------------------------------------------------
+8. TROUBLESHOOTING
+--------------------------------------------------------------------------------
+- "password authentication failed for user postgres":
+  -> Open e:\webproject\server\.env and verify DB_PASSWORD matches pgAdmin.
+
+- "database stockwise does not exist":
+  -> Create the database named "stockwise" in pgAdmin 4 (Step 2).
+
+- "relation products does not exist":
+  -> Run server/database/schema.sql and server/database/seed.sql in pgAdmin
+     Query Tool (Step 3), or run `npm run db:init` inside e:\webproject\server.
+
+- Frontend shows "Failed to fetch" or API error:
+  -> Make sure Terminal 1 (`cd e:\webproject\server && npm run dev`) is running
+     on port 5000 and e:\webproject\.env has VITE_USE_MOCK_API=false.
+================================================================================
