@@ -14,6 +14,16 @@ async function nextCode(client, table, prefix, start) {
   return `${prefix}-${max + 1}`;
 }
 
+function computeAuthoritativeTotal(pricedItems) {
+  const subtotal = pricedItems.reduce(
+    (sum, entry) => sum + Number(entry.unitPrice) * Number(entry.quantity),
+    0
+  );
+  const shipping = subtotal > 0 && subtotal < 500 ? 15 : 0;
+  const tax = subtotal * 0.05;
+  return Number((subtotal + shipping + tax).toFixed(2));
+}
+
 router.get('/orders', requireAuth, async (req, res, next) => {
   try {
     const { status } = req.query;
@@ -70,16 +80,32 @@ router.post('/orders', requireAuth, async (req, res, next) => {
       shippingAddress,
       paymentMethod = 'Credit / Debit Card',
       simulatedPaymentOutcome = 'success',
-      totalAmount,
       items = [],
     } = req.body;
 
-    if (!items.length) {
+    if (!Array.isArray(items) || !items.length) {
       return res.status(400).json({ message: 'Cannot place an order with zero items.' });
     }
     if (!customerName?.trim() || !customerEmail?.trim() || !shippingAddress?.trim()) {
       return res.status(400).json({ message: 'Customer and delivery fields are required.' });
     }
+
+    for (const item of items) {
+      const qty = Number(item.quantity);
+      if (!item.productId || !Number.isInteger(qty) || qty <= 0) {
+        return res.status(400).json({ message: 'Each item must have a valid productId and positive quantity.' });
+      }
+    }
+
+    // Merge duplicate productIds and sort deterministically to prevent deadlocks
+    const mergedMap = new Map();
+    for (const item of items) {
+      const prev = mergedMap.get(item.productId) || 0;
+      mergedMap.set(item.productId, prev + Number(item.quantity));
+    }
+    const sortedItems = Array.from(mergedMap.entries())
+      .map(([productId, quantity]) => ({ productId, quantity }))
+      .sort((a, b) => a.productId.localeCompare(b.productId));
 
     await client.query('BEGIN');
 
@@ -88,6 +114,26 @@ router.post('/orders', requireAuth, async (req, res, next) => {
     const ref = `TXN-${Math.floor(100000 + Math.random() * 899999)}`;
 
     if (simulatedPaymentOutcome === 'failed') {
+      const pricedItems = [];
+      for (const item of sortedItems) {
+        const prodRes = await client.query('SELECT id, name, price FROM products WHERE id = $1', [
+          item.productId,
+        ]);
+        if (prodRes.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ message: `Product "${item.productId}" no longer exists.` });
+        }
+        const product = prodRes.rows[0];
+        pricedItems.push({
+          productId: product.id,
+          name: product.name,
+          unitPrice: Number(product.price),
+          quantity: item.quantity,
+        });
+      }
+
+      const serverTotal = computeAuthoritativeTotal(pricedItems);
+
       const failedOrderRes = await client.query(
         `INSERT INTO orders (
           id, user_id, customer_code, customer_name, customer_email, shipping_address,
@@ -101,43 +147,41 @@ router.post('/orders', requireAuth, async (req, res, next) => {
           customerName.trim(),
           customerEmail.trim(),
           shippingAddress.trim(),
-          Number(totalAmount),
+          serverTotal,
           paymentMethod,
         ]
       );
 
-      for (const item of items) {
-        await client.query(
+      const insertedFailedItems = [];
+      for (const item of pricedItems) {
+        const itemRes = await client.query(
           `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [orderId, item.productId, item.name, Number(item.price), Number(item.quantity)]
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING *`,
+          [orderId, item.productId, item.name, item.unitPrice, item.quantity]
         );
+        insertedFailedItems.push(itemRes.rows[0]);
       }
 
       const failedPayRes = await client.query(
         `INSERT INTO payments (id, order_id, customer_name, amount, status, method, transaction_reference)
          VALUES ($1, $2, $3, $4, 'Failed', $5, $6)
          RETURNING *`,
-        [paymentId, orderId, customerName.trim(), Number(totalAmount), paymentMethod, ref]
+        [paymentId, orderId, customerName.trim(), serverTotal, paymentMethod, ref]
       );
 
       await client.query('COMMIT');
       return res.json({
         success: false,
-        order: mapOrder(failedOrderRes.rows[0], items.map((i) => ({
-          product_id: i.productId,
-          product_name: i.name,
-          unit_price: i.price,
-          quantity: i.quantity,
-        }))),
+        order: mapOrder(failedOrderRes.rows[0], insertedFailedItems),
         payment: mapPayment(failedPayRes.rows[0]),
-        message: 'Payment authorization failed. Transaction rolled back stock deduction.',
+        message: 'Payment declined. Order recorded as Cancelled and stock remained untouched.',
       });
     }
 
-    // Lock product rows in deterministic order to avoid deadlocks and overselling
-    const sortedItems = [...items].sort((a, b) => a.productId.localeCompare(b.productId));
+    // Lock all requested product rows in deterministic order (SELECT ... FOR UPDATE)
     const lockedProducts = new Map();
+    const pricedItems = [];
 
     for (const item of sortedItems) {
       const prodRes = await client.query('SELECT * FROM products WHERE id = $1 FOR UPDATE', [
@@ -145,19 +189,27 @@ router.post('/orders', requireAuth, async (req, res, next) => {
       ]);
       if (prodRes.rowCount === 0) {
         await client.query('ROLLBACK');
-        return res.status(404).json({ message: `Product "${item.name}" no longer exists.` });
+        return res.status(404).json({ message: `Product "${item.productId}" no longer exists.` });
       }
       const product = prodRes.rows[0];
-      if (Number(product.stock) < Number(item.quantity)) {
+      if (Number(product.stock) < item.quantity) {
         await client.query('ROLLBACK');
         return res.status(409).json({
           message: `Insufficient stock for "${product.name}". Available: ${product.stock}, Requested: ${item.quantity}.`,
         });
       }
       lockedProducts.set(item.productId, product);
+      pricedItems.push({
+        productId: product.id,
+        name: product.name,
+        unitPrice: Number(product.price),
+        quantity: item.quantity,
+      });
     }
 
-    // Insert confirmed order
+    // Authoritative server-side total computed from locked DB product prices
+    const serverTotal = computeAuthoritativeTotal(pricedItems);
+
     const orderRes = await client.query(
       `INSERT INTO orders (
         id, user_id, customer_code, customer_name, customer_email, shipping_address,
@@ -171,7 +223,7 @@ router.post('/orders', requireAuth, async (req, res, next) => {
         customerName.trim(),
         customerEmail.trim(),
         shippingAddress.trim(),
-        Number(totalAmount),
+        serverTotal,
         paymentMethod,
       ]
     );
@@ -180,20 +232,20 @@ router.post('/orders', requireAuth, async (req, res, next) => {
     for (const item of sortedItems) {
       const product = lockedProducts.get(item.productId);
       const oldStock = Number(product.stock);
-      const newStock = oldStock - Number(item.quantity);
+      const newStock = oldStock - item.quantity;
 
       await client.query(
         `UPDATE products
          SET stock = $1, sold_count = sold_count + $2, version = version + 1, updated_at = NOW()
          WHERE id = $3`,
-        [newStock, Number(item.quantity), product.id]
+        [newStock, item.quantity, product.id]
       );
 
       const itemRes = await client.query(
         `INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING *`,
-        [orderId, product.id, product.name, Number(product.price), Number(item.quantity)]
+        [orderId, product.id, product.name, Number(product.price), item.quantity]
       );
       insertedItems.push(itemRes.rows[0]);
 
@@ -217,7 +269,7 @@ router.post('/orders', requireAuth, async (req, res, next) => {
       `INSERT INTO payments (id, order_id, customer_name, amount, status, method, transaction_reference)
        VALUES ($1, $2, $3, $4, 'Succeeded', $5, $6)
        RETURNING *`,
-      [paymentId, orderId, customerName.trim(), Number(totalAmount), paymentMethod, ref]
+      [paymentId, orderId, customerName.trim(), serverTotal, paymentMethod, ref]
     );
 
     await client.query('COMMIT');
@@ -225,10 +277,10 @@ router.post('/orders', requireAuth, async (req, res, next) => {
       success: true,
       order: mapOrder(orderRes.rows[0], insertedItems),
       payment: mapPayment(payRes.rows[0]),
-      message: 'Order confirmed and saved to PostgreSQL.',
+      message: 'Order confirmed and saved atomically in PostgreSQL.',
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     return next(err);
   } finally {
     client.release();

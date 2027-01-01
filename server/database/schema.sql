@@ -29,16 +29,16 @@ CREATE TABLE IF NOT EXISTS products (
   id VARCHAR(20) PRIMARY KEY,
   sku VARCHAR(40) UNIQUE NOT NULL,
   name VARCHAR(200) NOT NULL,
-  category VARCHAR(120) NOT NULL,
+  category VARCHAR(120) NOT NULL REFERENCES categories(name) ON UPDATE CASCADE ON DELETE RESTRICT,
   price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
   original_price NUMERIC(10, 2) NOT NULL CHECK (original_price >= 0),
   stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
   min_stock_threshold INTEGER NOT NULL DEFAULT 5 CHECK (min_stock_threshold >= 0),
-  status VARCHAR(20) NOT NULL DEFAULT 'Active',
+  status VARCHAR(20) NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Draft', 'Archived')),
   featured BOOLEAN NOT NULL DEFAULT FALSE,
   best_seller BOOLEAN NOT NULL DEFAULT FALSE,
   rating NUMERIC(2, 1) NOT NULL DEFAULT 4.7,
-  sold_count INTEGER NOT NULL DEFAULT 0,
+  sold_count INTEGER NOT NULL DEFAULT 0 CHECK (sold_count >= 0),
   image TEXT DEFAULT '',
   description TEXT DEFAULT '',
   specs JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -55,8 +55,10 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_email VARCHAR(160) NOT NULL,
   shipping_address TEXT NOT NULL,
   total_amount NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
-  order_status VARCHAR(30) NOT NULL DEFAULT 'Confirmed',
-  payment_status VARCHAR(30) NOT NULL DEFAULT 'Paid',
+  order_status VARCHAR(30) NOT NULL DEFAULT 'Confirmed'
+    CHECK (order_status IN ('Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled')),
+  payment_status VARCHAR(30) NOT NULL DEFAULT 'Paid'
+    CHECK (payment_status IN ('Paid', 'Failed', 'Pending', 'Refunded')),
   payment_method VARCHAR(80) NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -67,7 +69,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   order_id VARCHAR(20) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   product_id VARCHAR(20) NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
   product_name VARCHAR(200) NOT NULL,
-  unit_price NUMERIC(10, 2) NOT NULL,
+  unit_price NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
   quantity INTEGER NOT NULL CHECK (quantity > 0)
 );
 
@@ -76,8 +78,8 @@ CREATE TABLE IF NOT EXISTS payments (
   id VARCHAR(20) PRIMARY KEY,
   order_id VARCHAR(20) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   customer_name VARCHAR(120) NOT NULL,
-  amount NUMERIC(10, 2) NOT NULL,
-  status VARCHAR(30) NOT NULL,
+  amount NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
+  status VARCHAR(30) NOT NULL CHECK (status IN ('Succeeded', 'Failed', 'Pending', 'Refunded')),
   method VARCHAR(80) NOT NULL,
   transaction_reference VARCHAR(80) NOT NULL,
   paid_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -86,10 +88,10 @@ CREATE TABLE IF NOT EXISTS payments (
 -- 7. Inventory Audit Log
 CREATE TABLE IF NOT EXISTS inventory_audit_log (
   id VARCHAR(20) PRIMARY KEY,
-  product_id VARCHAR(20) NOT NULL,
+  product_id VARCHAR(20) NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   product_name VARCHAR(200) NOT NULL,
-  previous_stock INTEGER NOT NULL,
-  new_stock INTEGER NOT NULL,
+  previous_stock INTEGER NOT NULL CHECK (previous_stock >= 0),
+  new_stock INTEGER NOT NULL CHECK (new_stock >= 0),
   reason TEXT NOT NULL,
   actor VARCHAR(120) NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -99,7 +101,7 @@ CREATE TABLE IF NOT EXISTS inventory_audit_log (
 CREATE TABLE IF NOT EXISTS app_settings (
   id INTEGER PRIMARY KEY DEFAULT 1,
   store_name VARCHAR(100) NOT NULL DEFAULT 'STOCKWISE',
-  default_low_stock_threshold INTEGER NOT NULL DEFAULT 5,
+  default_low_stock_threshold INTEGER NOT NULL DEFAULT 5 CHECK (default_low_stock_threshold >= 0),
   concurrency_strategy VARCHAR(30) NOT NULL DEFAULT 'pessimistic',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
