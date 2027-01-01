@@ -85,6 +85,8 @@ export const httpAdapter = {
   getSalesReports: () => request('/reports/sales'),
   simulateConcurrentCheckout: (payload) =>
     request('/concurrency/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+  runConcurrencyBenchmark: (payload) =>
+    request('/concurrency/benchmark', { method: 'POST', body: JSON.stringify(payload) }),
   getSettings: () => request('/settings'),
   updateSettings: (payload) =>
     request('/settings', { method: 'PUT', body: JSON.stringify(payload) }),

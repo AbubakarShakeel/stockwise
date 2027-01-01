@@ -88,6 +88,12 @@ export function AdminConcurrencyPage() {
   const [simulating, setSimulating] = useState(false);
   const [result, setResult] = useState(null);
 
+  const [concurrentUsers, setConcurrentUsers] = useState(20);
+  const [testStock, setTestStock] = useState(5);
+  const [maxOptimisticRetries, setMaxOptimisticRetries] = useState(2);
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [benchmarkReport, setBenchmarkReport] = useState(null);
+
   useEffect(() => {
     if (products && products.length > 0 && !products.some((p) => p.id === selectedProductId)) {
       const lowItem = products.find((p) => p.stock === 1) || products[0];
@@ -128,6 +134,30 @@ export function AdminConcurrencyPage() {
     setResult(null);
     setQtyA(1);
     setQtyB(1);
+  };
+
+  const handleRunBenchmark = async () => {
+    if (!selectedProduct) return;
+    setBenchmarking(true);
+    try {
+      const report = await stockwiseService.runConcurrencyBenchmark({
+        productId: selectedProduct.id,
+        concurrentUsers: Number(concurrentUsers) || 20,
+        qtyPerUser: 1,
+        testStock: Number(testStock) || 5,
+        maxOptimisticRetries: Number(maxOptimisticRetries) || 0,
+      });
+      setBenchmarkReport(report);
+      addToast({
+        title: '4-Strategy Benchmark Complete',
+        message: `Executed ${report.concurrentUsers} concurrent PostgreSQL transactions across all 4 strategies.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({ title: 'Benchmark Error', message: err.message, variant: 'error' });
+    } finally {
+      setBenchmarking(false);
+    }
   };
 
   if (loading) {
@@ -331,9 +361,14 @@ export function AdminConcurrencyPage() {
                 </div>
 
                 {result && (
-                  <p className="mt-3 rounded-lg bg-white/80 p-2.5 text-xs leading-relaxed text-slate-700 border border-slate-200/70">
-                    {result.transactionA.reason}
-                  </p>
+                  <div className="mt-3 space-y-1.5">
+                    <p className="rounded-lg bg-white/80 p-2.5 text-xs leading-relaxed text-slate-700 border border-slate-200/70">
+                      {result.transactionA.reason}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Latency: {result.transactionA.latencyMs ?? '—'} ms · Retries: {result.transactionA.retries ?? 0}
+                    </p>
+                  </div>
                 )}
               </div>
 
@@ -390,9 +425,14 @@ export function AdminConcurrencyPage() {
                 </div>
 
                 {result && (
-                  <p className="mt-3 rounded-lg bg-white/80 p-2.5 text-xs leading-relaxed text-slate-700 border border-slate-200/70">
-                    {result.transactionB.reason}
-                  </p>
+                  <div className="mt-3 space-y-1.5">
+                    <p className="rounded-lg bg-white/80 p-2.5 text-xs leading-relaxed text-slate-700 border border-slate-200/70">
+                      {result.transactionB.reason}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Latency: {result.transactionB.latencyMs ?? '—'} ms · Retries: {result.transactionB.retries ?? 0}
+                    </p>
+                  </div>
                 )}
               </div>
             </div>
@@ -448,6 +488,112 @@ export function AdminConcurrencyPage() {
         </Card>
       </div>
 
+      {/* Multi-Worker Concurrency & Isolation Comparison */}
+      <Card>
+        <CardHeader
+          title="Multi-Worker Concurrency &amp; Isolation Comparison"
+          subtitle="Runs all 4 PostgreSQL strategies against identical contention and restores original stock afterwards"
+          action={
+            <Button onClick={handleRunBenchmark} loading={benchmarking} disabled={!selectedProduct}>
+              <Play className="h-4 w-4" />
+              Run 4-Strategy Benchmark
+            </Button>
+          }
+        />
+        <CardBody className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Input
+              label="Concurrent Workers (N)"
+              type="number"
+              min="2"
+              max="100"
+              value={concurrentUsers}
+              onChange={(e) => setConcurrentUsers(e.target.value)}
+              helperText="Simultaneous checkout connections (2–100)"
+            />
+            <Input
+              label="Test Starting Stock"
+              type="number"
+              min="1"
+              max="50"
+              value={testStock}
+              onChange={(e) => setTestStock(e.target.value)}
+              helperText="Units available during each strategy test"
+            />
+            <Input
+              label="Optimistic Max Retries"
+              type="number"
+              min="0"
+              max="5"
+              value={maxOptimisticRetries}
+              onChange={(e) => setMaxOptimisticRetries(e.target.value)}
+              helperText="Retries allowed on version conflict"
+            />
+          </div>
+
+          {benchmarkReport ? (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="min-w-full divide-y divide-slate-200 text-left text-xs sm:text-sm">
+                <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Strategy</th>
+                    <th className="px-4 py-3">Isolation Level</th>
+                    <th className="px-4 py-3 text-right">Committed</th>
+                    <th className="px-4 py-3 text-right">Out of Stock</th>
+                    <th className="px-4 py-3 text-right">Conflicts / 40001</th>
+                    <th className="px-4 py-3 text-right">Retries</th>
+                    <th className="px-4 py-3 text-right">Final Stock</th>
+                    <th className="px-4 py-3 text-right">Avg (ms)</th>
+                    <th className="px-4 py-3 text-right">P95 (ms)</th>
+                    <th className="px-4 py-3 text-right">Throughput</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {benchmarkReport.results.map((row) => (
+                    <tr key={row.strategy}>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{row.label}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                        {row.isolationLevel}
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                        {row.committedOrders}
+                      </td>
+                      <td className="px-4 py-3 text-right text-slate-600">
+                        {row.rejectedOutOfStock}
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium text-amber-700">
+                        {row.conflicts}
+                      </td>
+                      <td className="px-4 py-3 text-right text-slate-600">{row.retries}</td>
+                      <td className="px-4 py-3 text-right">
+                        <Badge variant={row.oversold ? 'danger' : 'success'}>
+                          {row.finalStock} {row.oversold ? '(Oversold!)' : '(Safe)'}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-700">
+                        {row.avgLatencyMs}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-700">
+                        {row.p95LatencyMs}
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold text-teal-700">
+                        {row.throughputPerSec} tx/s
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600">
+              Click <strong>Run 4-Strategy Benchmark</strong> to compare Pessimistic Locking,
+              Optimistic Concurrency Control, Read Committed, and Serializable isolation on{' '}
+              <strong>{selectedProduct?.name}</strong>.
+            </div>
+          )}
+        </CardBody>
+      </Card>
+
       {/* Database Concurrency Strategy Section */}
       <section className="pt-4">
         <div className="mb-4 flex items-center gap-2">
@@ -457,7 +603,7 @@ export function AdminConcurrencyPage() {
               Database Concurrency Strategy
             </h3>
             <p className="text-xs text-slate-500">
-              Conceptual strategies to be benchmarked in PostgreSQL during the backend implementation phase.
+              Core PostgreSQL concurrency &amp; isolation strategies executed above.
             </p>
           </div>
         </div>

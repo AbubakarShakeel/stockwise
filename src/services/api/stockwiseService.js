@@ -27,6 +27,7 @@ export const stockwiseService = {
   getInventoryAudit: () => httpAdapter.getInventoryAudit(),
   getSalesReports: () => httpAdapter.getSalesReports(),
   simulateConcurrentCheckout: (payload) => httpAdapter.simulateConcurrentCheckout(payload),
+  runConcurrencyBenchmark: (payload) => httpAdapter.runConcurrencyBenchmark(payload),
   getSettings: () => httpAdapter.getSettings(),
   updateSettings: (patch) => httpAdapter.updateSettings(patch),
 };
